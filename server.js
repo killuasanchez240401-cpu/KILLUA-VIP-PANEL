@@ -28,7 +28,9 @@ function adminAuth(req, res, next) {
   const token = req.headers.authorization || "";
 
   if (!ADMIN_TOKEN || token !== "Bearer " + ADMIN_TOKEN) {
-    return res.status(401).json({ message: "Unauthorized" });
+    return res.status(401).json({
+      message: "Unauthorized"
+    });
   }
 
   next();
@@ -59,6 +61,7 @@ async function updateExpired() {
 
 function dbError(res, error) {
   console.error("Supabase error:", error);
+
   return res.status(500).json({
     message: "Database error",
     error: error.message
@@ -80,7 +83,9 @@ app.get("/api/admin/keys", adminAuth, async (req, res) => {
 
     if (error) return dbError(res, error);
 
-    res.json({ keys: data.map(toApiLicense) });
+    res.json({
+      keys: data.map(toApiLicense)
+    });
   } catch (error) {
     return dbError(res, error);
   }
@@ -159,11 +164,15 @@ app.post("/api/admin/keys/:id/pause", adminAuth, async (req, res) => {
     if (error) return dbError(res, error);
 
     if (!key) {
-      return res.status(404).json({ message: "Key not found" });
+      return res.status(404).json({
+        message: "Key not found"
+      });
     }
 
     if (key.status !== "active") {
-      return res.status(400).json({ message: "Key is not active" });
+      return res.status(400).json({
+        message: "Key is not active"
+      });
     }
 
     const { error: updateError } = await supabase
@@ -173,7 +182,9 @@ app.post("/api/admin/keys/:id/pause", adminAuth, async (req, res) => {
 
     if (updateError) return dbError(res, updateError);
 
-    res.json({ message: "Key paused" });
+    res.json({
+      message: "Key paused"
+    });
   } catch (error) {
     return dbError(res, error);
   }
@@ -192,11 +203,15 @@ app.post("/api/admin/keys/:id/resume", adminAuth, async (req, res) => {
     if (error) return dbError(res, error);
 
     if (!key) {
-      return res.status(404).json({ message: "Key not found" });
+      return res.status(404).json({
+        message: "Key not found"
+      });
     }
 
     if (key.status !== "paused") {
-      return res.status(400).json({ message: "Key is not paused" });
+      return res.status(400).json({
+        message: "Key is not paused"
+      });
     }
 
     const newStatus =
@@ -212,7 +227,9 @@ app.post("/api/admin/keys/:id/resume", adminAuth, async (req, res) => {
 
     if (updateError) return dbError(res, updateError);
 
-    res.json({ message: "Key status: " + newStatus });
+    res.json({
+      message: "Key status: " + newStatus
+    });
   } catch (error) {
     return dbError(res, error);
   }
@@ -230,18 +247,23 @@ app.delete("/api/admin/keys/:id", adminAuth, async (req, res) => {
     if (error) return dbError(res, error);
 
     if (!data) {
-      return res.status(404).json({ message: "Key not found" });
+      return res.status(404).json({
+        message: "Key not found"
+      });
     }
 
-    res.json({ message: "Key deleted" });
+    res.json({
+      message: "Key deleted"
+    });
   } catch (error) {
     return dbError(res, error);
   }
 });
 
+// LICENSE VALIDATION + 1 KEY = 1 DEVICE
 app.post("/api/validate", async (req, res) => {
   try {
-    const { key } = req.body;
+    const { key, hwid } = req.body;
 
     if (typeof key !== "string" || !key.trim()) {
       return res.status(400).json({
@@ -249,6 +271,19 @@ app.post("/api/validate", async (req, res) => {
         message: "License key required"
       });
     }
+
+    if (
+      typeof hwid !== "string" ||
+      !hwid.trim() ||
+      hwid.length > 128
+    ) {
+      return res.status(400).json({
+        valid: false,
+        message: "Device ID required"
+      });
+    }
+
+    const deviceId = hwid.trim();
 
     await updateExpired();
 
@@ -287,12 +322,53 @@ app.post("/api/validate", async (req, res) => {
       });
     }
 
+    let deviceBound = false;
+
+    if (license.hwid === null) {
+      const { data: bound, error: bindError } = await supabase
+        .from("licenses")
+        .update({ hwid: deviceId })
+        .eq("id", license.id)
+        .is("hwid", null)
+        .eq("status", "active")
+        .select("hwid")
+        .maybeSingle();
+
+      if (bindError) return dbError(res, bindError);
+
+      if (bound) {
+        deviceBound = true;
+      } else {
+        const { data: current, error: checkError } = await supabase
+          .from("licenses")
+          .select("hwid")
+          .eq("id", license.id)
+          .maybeSingle();
+
+        if (checkError) return dbError(res, checkError);
+
+        if (!current || current.hwid !== deviceId) {
+          return res.status(403).json({
+            valid: false,
+            message: "Device mismatch"
+          });
+        }
+      }
+    } else if (license.hwid !== deviceId) {
+      return res.status(403).json({
+        valid: false,
+        message: "Device mismatch"
+      });
+    }
+
     res.json({
       status: "success",
       valid: true,
       message: "License accepted",
+      deviceBound,
       expiresAt: Date.parse(license.expires_at)
     });
+
   } catch (error) {
     return dbError(res, error);
   }
